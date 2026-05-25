@@ -34,7 +34,8 @@ cd build && ctest --output-on-failure
 Pair and connect your DS4 over Bluetooth first. Then run as root:
 
 ```bash
-sudo ./build/ds4bt2usbds4
+cd build
+sudo ds4bt2usbds4
 ```
 
 The program will exit immediately (non-zero) if no Bluetooth DS4 is found.
@@ -46,7 +47,8 @@ Press Ctrl-C or send SIGTERM to stop.
 Install the binary and service file:
 
 ```bash
-sudo install -m 755 build/ds4bt2usbds4 /usr/local/bin/ds4bt2usb
+cd build
+sudo install -m 755 ds4bt2usbds4 /usr/local/bin/ds4bt2usb
 sudo install -m 644 ds4bt2usb.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
