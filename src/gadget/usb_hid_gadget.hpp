@@ -70,8 +70,6 @@ class UsbHidGadget {
   std::filesystem::path gadget_root_;
   std::string udc_name_;
   std::string hidg_path_;
-  std::string audio_func_name_;  // e.g. "uac1_legacy.usb0" or "uac2.usb0";
-                                 // empty if not created
   bool bound_ = false;
   linux::ReportWriteResult last_write_result_ =
       linux::ReportWriteResult::complete;

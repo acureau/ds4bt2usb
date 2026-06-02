@@ -54,13 +54,6 @@ struct GadgetConfig {
   // Instance 0 → gadget ds4bt2usbds4-0 + dummy_udc.0
   // Instance 1 → gadget ds4bt2usbds4-1 + dummy_udc.1, etc.
   unsigned instance_index = 0;
-
-  // If true, attempt to create USB Audio Class stub functions before the HID
-  // function so the HID interface appears at interface number 3 (MI_03),
-  // matching the real DS4's composite USB topology.
-  // Requires the usb_f_uac1_legacy or usb_f_uac2 kernel module to be loaded.
-  // Falls back gracefully to MI_00 if no audio function module is available.
-  bool composite_audio = true;
 };
 
 }  // namespace gadget

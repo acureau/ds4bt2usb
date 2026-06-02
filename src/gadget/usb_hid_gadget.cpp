@@ -1,6 +1,5 @@
-// Full configfs USB HID gadget lifecycle. Creates the gadget tree, optionally
-// links a UAC audio stub for MI_03 composite topology, binds to dummy_udc,
-// discovers the resulting /dev/hidgX node, and provides report I/O.
+// Full configfs USB HID gadget lifecycle. Creates the HID gadget tree, binds to
+// dummy_udc, discovers the resulting /dev/hidgX node, and provides report I/O.
 #include "gadget/usb_hid_gadget.hpp"
 
 #include <fcntl.h>
@@ -189,36 +188,6 @@ UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
     linux::write_text_file(config_dir / "MaxPower", "250");
     LOG_DEBUG("Wrote USB configuration: " + config_dir.string());
 
-    // Optional USB Audio Class stub functions for composite MI_03 topology.
-    // Preference order: uac1_legacy (real DS4 protocol), then uac2 as fallback.
-    std::string audio_func_name;
-    if (cfg.composite_audio) {
-      const char* const kAudioCandidates[] = {"uac1_legacy.usb0", "uac2.usb0"};
-      for (const char* candidate : kAudioCandidates) {
-        const std::filesystem::path func_dir = root / "functions" / candidate;
-        std::error_code ec;
-        std::filesystem::create_directory(func_dir, ec);
-        if (!ec) {
-          audio_func_name = candidate;
-          LOG_INFO(std::format(
-              "Audio stub function {} created for MI_03 topology", candidate));
-          linux::symlink_checked(func_dir, config_dir / candidate);
-          LOG_DEBUG(std::format("Linked audio function into config: {} -> {}",
-                                (config_dir / candidate).string(),
-                                func_dir.string()));
-          break;
-        }
-        LOG_DEBUG(std::format("Audio function {} unavailable: {}", candidate,
-                              ec.message()));
-      }
-      if (audio_func_name.empty()) {
-        LOG_WARN(
-            "No audio gadget function module available (usb_f_uac1_legacy, "
-            "usb_f_uac2); HID interface will be MI_00 instead of MI_03. "
-            "Load usb_f_uac2 to fix: modprobe usb_f_uac2");
-      }
-    }
-
     // HID function.
     const std::filesystem::path function_dir = root / "functions" / "hid.usb0";
     linux::mkdir_checked(function_dir);
@@ -309,34 +278,7 @@ UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
                          root.filename().string(), udc_name,
                          udc_state_text(udc_name)));
 
-    // Try to bind. If binding fails and we added an audio stub, the audio
-    // function may be incompatible with this UDC driver. Remove it and
-    // retry once — HID starts at MI_00 instead of MI_03 but still works.
-    auto remove_audio_stub = [&]() noexcept {
-      if (audio_func_name.empty()) return;
-      try {
-        linux::unlink_if_exists(config_dir / audio_func_name);
-      } catch (...) {
-      }
-      try {
-        linux::rmdir_if_exists(root / "functions" / audio_func_name);
-      } catch (...) {
-      }
-      audio_func_name.clear();
-    };
-
-    try {
-      linux::write_text_file(root / "UDC", udc_name);
-    } catch (const std::exception& e) {
-      if (audio_func_name.empty()) throw;
-      LOG_WARN(std::format(
-          "Gadget bind with audio stub {} failed ({}); "
-          "removing audio stub and retrying — HID will be MI_00 not MI_03",
-          audio_func_name, e.what()));
-      remove_audio_stub();
-      linux::write_text_file(root / "UDC",
-                             udc_name);  // propagates on second failure
-    }
+    linux::write_text_file(root / "UDC", udc_name);
 
     LOG_INFO("Gadget " + root.filename().string() + " bound to UDC: " +
              udc_name + " (" + udc_state_text(udc_name) + ")");
@@ -386,7 +328,6 @@ UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
     g.gadget_root_ = root;
     g.udc_name_ = udc_name;
     g.hidg_path_ = hidg_path;
-    g.audio_func_name_ = audio_func_name;
     g.bound_ = true;
     g.hidg_fd_.reset(fd);
 
@@ -420,9 +361,7 @@ void UsbHidGadget::destroy() noexcept {
   // Close hidg fd first so the kernel can cleanly remove the device.
   hidg_fd_.reset();
 
-  // Remove any audio stub functions before the main tree cleanup (covers both
-  // normal teardown and stale cleanup paths where audio_func_name_ may be
-  // empty).
+  // Remove any leftover `uac*` functions before the main tree cleanup.
   {
     const auto funcs_dir = root / "functions";
     const auto config_c1 = root / "configs" / "c.1";
@@ -442,7 +381,6 @@ void UsbHidGadget::destroy() noexcept {
         }
       }
     }
-    audio_func_name_.clear();
   }
 
   destroy_configfs_gadget_tree(root, bound_);
@@ -459,7 +397,6 @@ UsbHidGadget::UsbHidGadget(UsbHidGadget&& other) noexcept
       gadget_root_(std::move(other.gadget_root_)),
       udc_name_(std::move(other.udc_name_)),
       hidg_path_(std::move(other.hidg_path_)),
-      audio_func_name_(std::move(other.audio_func_name_)),
       bound_(std::exchange(other.bound_, false)),
       last_write_result_(other.last_write_result_),
       reports_written_(std::exchange(other.reports_written_, 0)),
@@ -473,7 +410,6 @@ UsbHidGadget& UsbHidGadget::operator=(UsbHidGadget&& other) noexcept {
     gadget_root_ = std::move(other.gadget_root_);
     udc_name_ = std::move(other.udc_name_);
     hidg_path_ = std::move(other.hidg_path_);
-    audio_func_name_ = std::move(other.audio_func_name_);
     bound_ = std::exchange(other.bound_, false);
     last_write_result_ = other.last_write_result_;
     reports_written_ = std::exchange(other.reports_written_, 0);
