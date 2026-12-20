@@ -68,6 +68,7 @@ int main() {
       LOG_INFO(std::format(
           "Stale run state found (pid {}); running gadget cleanup", stale.pid));
       gadget::UsbHidGadget::cleanup_owned();
+      app::clear_run_state();
     }
   }
 

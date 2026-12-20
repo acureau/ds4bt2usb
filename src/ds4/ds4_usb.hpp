@@ -73,6 +73,7 @@ class VirtualDs4Usb {
   gadget::UsbHidGadget gadget_;
   std::array<std::byte, kUsbOutputReportTotalLen> out_buf_{};
   bool dump_reports_ = false;
+  bool get_report_supported_ = false;
   // Persisted feature report payloads; empty when the profile doesn't use them.
   std::vector<std::byte> feature_report_12_;  // pairing / serial  (report 0x12)
   std::vector<std::byte> feature_report_a3_;  // firmware info     (report 0xa3)

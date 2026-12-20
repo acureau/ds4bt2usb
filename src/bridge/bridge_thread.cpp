@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -40,6 +41,11 @@ std::string resolve_hidden_user(const std::string& preferred_user) {
   if (const char* sudo_user = std::getenv("SUDO_USER")) return sudo_user;
   if (const char* user = std::getenv("USER")) return user;
   return {};
+}
+
+bool is_disconnect_error(int err) noexcept {
+  return err == ENODEV || err == ENOTCONN || err == EIO || err == ESHUTDOWN ||
+         err == EPIPE;
 }
 
 }  // namespace
@@ -96,11 +102,12 @@ void BridgeThread::run() noexcept {
   {
     struct sched_param rt{};
     rt.sched_priority = 1;
-    if (::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &rt) != 0) {
+    const int rc = ::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &rt);
+    if (rc != 0) {
       LOG_WARN(
           tag +
           std::format(" SCHED_FIFO unavailable ({}); expect scheduler jitter",
-                      std::strerror(errno)));
+                      std::strerror(rc)));
     } else {
       LOG_DEBUG(tag + " SCHED_FIFO priority 1 set");
     }
@@ -184,8 +191,23 @@ void BridgeThread::run() noexcept {
       done = true;
     });
 
-    ep.add(real_ds4.fd(), EPOLLIN, [&](uint32_t) {
-      auto state = real_ds4.read_state();
+    ep.add(real_ds4.fd(), EPOLLIN, [&](uint32_t events) {
+      if (events & (EPOLLERR | EPOLLHUP)) {
+        LOG_INFO(tag + " controller disconnected");
+        done = true;
+        return;
+      }
+      std::optional<ds4::Ds4State> state;
+      try {
+        state = real_ds4.read_state();
+      } catch (const std::system_error& e) {
+        if (is_disconnect_error(e.code().value())) {
+          LOG_INFO(tag + " controller disconnected: " + e.what());
+          done = true;
+          return;
+        }
+        throw;
+      }
       if (!state) return;
       latest_state = *state;
       ++bt_states_seen;
@@ -238,9 +260,9 @@ void BridgeThread::run() noexcept {
         if (out->valid_flags == 0) return;  // nothing valid in this report
         if (last_output && accumulated_output == *last_output)
           return;  // no change
-        last_output = accumulated_output;
         try {
           real_ds4.send_output(accumulated_output);
+          last_output = accumulated_output;
         } catch (const std::exception& e) {
           LOG_WARN(tag + " send_output failed: " + e.what());
         }

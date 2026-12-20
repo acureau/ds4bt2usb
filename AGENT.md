@@ -20,9 +20,10 @@ src/linux/acl.{hpp,cpp}         libacl HiddenDeviceNode RAII (deny_user)
 src/linux/configfs.{hpp,cpp}    configfs path helpers
 src/linux/epoll.{hpp,cpp}       linux::Epoll RAII wrapper
 src/linux/evdev_grab.{hpp,cpp}  EVIOCGRAB RAII
-src/linux/fd.{hpp,cpp}          linux::Fd (owning file descriptor)
-src/linux/modules.{hpp,cpp}     modprobe: libcomposite, dummy_hcd, usb_f_hid, hidraw
-src/linux/proc_users.{hpp,cpp}  /proc scan for uid-owned processes
+src/linux/fd.hpp                linux::UniqueFd (owning file descriptor)
+src/linux/modules.{hpp,cpp}     modprobe: libcomposite, dummy_hcd, usb_f_hid
+src/linux/file.{hpp,cpp}        checked file/configfs I/O helpers
+src/linux/sysfs.{hpp,cpp}       sysfs reads
 src/linux/udev.{hpp,cpp}        libudev enumeration + hotplug
 src/ds4/crc32.{hpp,cpp}         CRC32 table — seed 0xa1 prepended before BT report
 src/ds4/ds4_reports.{hpp,cpp}   parse_bt_input_report / encode_bt_output_report

@@ -20,7 +20,7 @@ class HiddenDeviceNode {
   static HiddenDeviceNode deny_user(const std::filesystem::path& path,
                                     const std::string& username);
 
-  ~HiddenDeviceNode();
+  ~HiddenDeviceNode() noexcept;
 
   HiddenDeviceNode(const HiddenDeviceNode&) = delete;
   HiddenDeviceNode& operator=(const HiddenDeviceNode&) = delete;
@@ -30,6 +30,7 @@ class HiddenDeviceNode {
 
  private:
   HiddenDeviceNode() = default;
+  void restore() noexcept;
 
   std::filesystem::path path_;
   std::string saved_acl_text_;  // empty if ACL not available

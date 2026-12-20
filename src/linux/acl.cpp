@@ -156,8 +156,9 @@ HiddenDeviceNode HiddenDeviceNode::deny_user(const std::filesystem::path& path,
   return node;
 }
 
-HiddenDeviceNode::~HiddenDeviceNode() {
+void HiddenDeviceNode::restore() noexcept {
   if (!active_) return;
+  active_ = false;
 
 #ifdef DS4BT2USB_HAVE_ACL
   if (!saved_acl_text_.empty()) {
@@ -172,6 +173,8 @@ HiddenDeviceNode::~HiddenDeviceNode() {
 #endif
 }
 
+HiddenDeviceNode::~HiddenDeviceNode() noexcept { restore(); }
+
 HiddenDeviceNode::HiddenDeviceNode(HiddenDeviceNode&& other) noexcept
     : path_(std::move(other.path_)),
       saved_acl_text_(std::move(other.saved_acl_text_)),
@@ -181,7 +184,7 @@ HiddenDeviceNode::HiddenDeviceNode(HiddenDeviceNode&& other) noexcept
 HiddenDeviceNode& HiddenDeviceNode::operator=(
     HiddenDeviceNode&& other) noexcept {
   if (this != &other) {
-    if (active_) this->~HiddenDeviceNode();
+    restore();
     path_ = std::move(other.path_);
     saved_acl_text_ = std::move(other.saved_acl_text_);
     saved_mode_ = other.saved_mode_;

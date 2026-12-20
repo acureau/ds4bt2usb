@@ -3,8 +3,8 @@
 // without touching real hardware (they run as a non-root user without
 // dummy_hcd loaded).
 //
-// Full integration tests (bind to dummy_udc.0) should be run manually:
-//   sudo ./build/ds4bt2usbds4 gadget-test --auto-setup
+// Full integration tests (bind to dummy_udc.0) require root and hardware and
+// are not part of this test suite.
 
 #include <cassert>
 #include <cstddef>

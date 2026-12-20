@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -74,6 +75,40 @@ TEST(log_init_creates_parent_directories) {
   LOG_DEBUG("nested_dir_marker");
 
   assert(std::filesystem::exists(logfile));
+  std::filesystem::remove_all(dir);
+}
+
+TEST(log_init_falls_back_to_stderr_when_file_cannot_be_opened) {
+  auto dir = make_temp_log_dir();
+  auto blocking_file = dir / "not-a-directory";
+  {
+    std::ofstream(blocking_file) << "x\n";
+  }
+  auto bad_log = blocking_file / "test.log";
+
+  FILE* capture = std::tmpfile();
+  assert(capture != nullptr);
+  const int saved_stderr = ::dup(STDERR_FILENO);
+  assert(saved_stderr >= 0);
+  assert(::dup2(::fileno(capture), STDERR_FILENO) >= 0);
+
+  app::log_init(app::LogLevel::debug, bad_log);
+  LOG_INFO("stderr_fallback_marker");
+  std::fflush(stderr);
+
+  assert(::dup2(saved_stderr, STDERR_FILENO) >= 0);
+  ::close(saved_stderr);
+
+  std::fflush(capture);
+  std::rewind(capture);
+  std::string content;
+  char buf[256];
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof(buf), capture)) > 0)
+    content.append(buf, n);
+  std::fclose(capture);
+
+  assert(content.find("stderr_fallback_marker") != std::string::npos);
   std::filesystem::remove_all(dir);
 }
 
@@ -217,6 +252,7 @@ TEST(log_level_error_always_written) {
 int main() {
   RUN(log_init_creates_log_file);
   RUN(log_init_creates_parent_directories);
+  RUN(log_init_falls_back_to_stderr_when_file_cannot_be_opened);
   RUN(log_rotate_removes_old_logs);
   RUN(log_rotate_preserves_recent_logs);
   RUN(log_rotate_ignores_non_log_files);

@@ -2,6 +2,7 @@
 // Bluetooth DS4 protocol specifics.
 // Provides the BT-side device abstraction over HidrawDevice.
 
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <optional>

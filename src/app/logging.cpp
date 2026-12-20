@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -18,7 +19,8 @@ namespace {
 
 std::atomic<int> g_log_level{static_cast<int>(LogLevel::debug)};
 std::mutex g_log_mutex;
-FILE* g_log_file = nullptr;  // null → fall back to stderr
+FILE* g_log_file = nullptr;     // null → discard messages until log_init()
+bool g_log_file_owned = false;  // false when g_log_file aliases stderr
 
 const char* level_str(LogLevel l) noexcept {
   switch (l) {
@@ -43,12 +45,18 @@ void log_init(LogLevel level, const std::filesystem::path& log_file) noexcept {
   std::filesystem::create_directories(log_file.parent_path(), ec);
 
   FILE* f = std::fopen(log_file.c_str(), "ae");  // append, O_CLOEXEC
-  if (!f) return;  // silently skip; no stdout/stderr output
-  std::setvbuf(f, nullptr, _IOLBF, 0);  // line-buffered
+  if (f) std::setvbuf(f, nullptr, _IOLBF, 0);    // line-buffered
 
   std::lock_guard lock{g_log_mutex};
-  if (g_log_file) std::fclose(g_log_file);
-  g_log_file = f;
+  if (g_log_file && g_log_file_owned) std::fclose(g_log_file);
+  if (f) {
+    g_log_file = f;
+    g_log_file_owned = true;
+  } else {
+    // Fall back to stderr so fatal startup errors remain visible.
+    g_log_file = stderr;
+    g_log_file_owned = false;
+  }
 }
 
 void log_rotate(const std::filesystem::path& log_dir,
@@ -84,7 +92,7 @@ void log_write(LogLevel level, const char* file, int line,
 
   std::lock_guard lock{g_log_mutex};
   FILE* out = g_log_file;
-  if (!out) return;  // no log file configured yet; discard
+  if (!out) return;  // log_init() has not been called yet; discard
   std::fprintf(out, "%s.%03ldZ %s %s:%d %.*s\n", time_str,
                ts.tv_nsec / 1'000'000, level_str(level), file, line,
                static_cast<int>(msg.size()), msg.data());

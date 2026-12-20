@@ -5,11 +5,14 @@
 #include <libudev.h>
 #include <sys/signalfd.h>
 
+#include <algorithm>
 #include <format>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 #include "app/logging.hpp"
 #include "app/shutdown.hpp"
@@ -41,6 +44,36 @@ void ControllerManager::start_thread(unsigned index,
   t->start();
   std::lock_guard lock{mutex_};
   threads_.push_back(std::move(t));
+}
+
+bool ControllerManager::has_thread_for_path(const std::string& hidraw_path) {
+  std::lock_guard lock{mutex_};
+  return std::any_of(threads_.begin(), threads_.end(),
+                     [&](const std::unique_ptr<BridgeThread>& t) {
+                       return t->hidraw_path() == hidraw_path;
+                     });
+}
+
+bool ControllerManager::stop_thread_for_path(const std::string& hidraw_path) {
+  std::lock_guard lock{mutex_};
+  auto it = std::find_if(threads_.begin(), threads_.end(),
+                         [&](const std::unique_ptr<BridgeThread>& t) {
+                           return t->hidraw_path() == hidraw_path;
+                         });
+  if (it == threads_.end()) return false;
+
+  BridgeThread& thread = **it;
+  thread.request_stop();
+  thread.join();
+  const std::string err = thread.fatal_error();
+  if (!err.empty()) {
+    LOG_ERROR(std::format("BridgeThread {} fatal: {}", thread.index(), err));
+  } else {
+    LOG_INFO(std::format("BridgeThread {} stopped after hidraw removal",
+                         thread.index()));
+  }
+  threads_.erase(it);
+  return !err.empty();
 }
 
 bool ControllerManager::cleanup_finished_threads() {
@@ -110,7 +143,14 @@ bool ControllerManager::run(const BridgeConfig& cfg,
       udev_monitor_filter_add_match_subsystem_devtype(monitor, "hidraw",
                                                       nullptr);
       udev_monitor_enable_receiving(monitor);
-      monitor_fd.reset(::dup(udev_monitor_get_fd(monitor)));
+      const int monitor_fd_num = udev_monitor_get_fd(monitor);
+      if (monitor_fd_num >= 0) {
+        monitor_fd.reset(::dup(monitor_fd_num));
+        if (!monitor_fd)
+          LOG_WARN("udev monitor fd dup failed; hotplug unavailable");
+      } else {
+        LOG_WARN("udev monitor fd unavailable; hotplug unavailable");
+      }
     } else {
       LOG_WARN("udev monitor creation failed; hotplug unavailable");
     }
@@ -150,16 +190,23 @@ bool ControllerManager::run(const BridgeConfig& cfg,
 
       if (std::string_view(action) == "add") {
         if (is_sony_ds4_bt(vendor, product, bus)) {
-          LOG_INFO("DS4 connected via hotplug: " + path);
           if (cleanup_finished_threads()) {
             ok = false;
             done = true;
+          } else if (has_thread_for_path(path)) {
+            LOG_DEBUG("DS4 hidraw already bridged, ignoring hotplug add: " +
+                      path);
           } else {
+            LOG_INFO("DS4 connected via hotplug: " + path);
             start_thread(next_index(), path, cfg.udc, make_ready_cb());
           }
         }
       } else if (std::string_view(action) == "remove") {
         LOG_INFO("hidraw removed: " + path);
+        if (stop_thread_for_path(path)) {
+          ok = false;
+          done = true;
+        }
       }
 
       udev_device_unref(dev);

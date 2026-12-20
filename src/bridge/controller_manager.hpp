@@ -21,6 +21,8 @@ class ControllerManager {
   void start_thread(unsigned index, const std::string& hidraw_path,
                     const std::string& udc, std::function<void()> on_ready);
   [[nodiscard]] bool cleanup_finished_threads();
+  [[nodiscard]] bool has_thread_for_path(const std::string& hidraw_path);
+  [[nodiscard]] bool stop_thread_for_path(const std::string& hidraw_path);
   void stop_all_threads();
 
   std::mutex mutex_;

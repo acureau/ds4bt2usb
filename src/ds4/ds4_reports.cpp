@@ -1,5 +1,6 @@
 #include "ds4/ds4_reports.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 #include "ds4/crc32.hpp"

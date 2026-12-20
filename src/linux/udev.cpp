@@ -3,8 +3,10 @@
 
 #include <libudev.h>
 
+#include <cstdio>
 #include <format>
 #include <stdexcept>
+#include <utility>
 
 #include "app/logging.hpp"
 

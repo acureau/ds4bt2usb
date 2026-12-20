@@ -1,6 +1,8 @@
 // CRC-32 implementation with a compile-time lookup table.
 #include "ds4/crc32.hpp"
 
+#include <array>
+
 namespace ds4 {
 
 namespace {

@@ -12,6 +12,8 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 
 #include "linux/acl.hpp"
 
@@ -30,9 +32,10 @@ std::string current_user() {
   return pwd->pw_name;
 }
 
-std::filesystem::path make_temp_file() {
+std::filesystem::path make_temp_file(std::string_view suffix = {}) {
   auto path = std::filesystem::temp_directory_path() /
-              ("ds4bt2usb-acl-tests-" + std::to_string(::getpid()));
+              ("ds4bt2usb-acl-tests-" + std::to_string(::getpid()) +
+               std::string(suffix));
   std::ofstream out(path);
   assert(out);
   out << "acl test\n";
@@ -53,8 +56,27 @@ TEST(deny_user_builds_valid_acl_and_restores) {
   std::filesystem::remove(path, ec);
 }
 
+TEST(deny_user_move_assignment_restores_previous_node) {
+  const auto path1 = make_temp_file("-assign-1");
+  const auto path2 = make_temp_file("-assign-2");
+  {
+    auto hidden1 = linux::HiddenDeviceNode::deny_user(path1, current_user());
+    auto hidden2 = linux::HiddenDeviceNode::deny_user(path2, current_user());
+    hidden1 = std::move(hidden2);
+    assert(std::filesystem::exists(path1));
+    assert(std::filesystem::exists(path2));
+  }
+  assert(std::filesystem::exists(path1));
+  assert(std::filesystem::exists(path2));
+
+  std::error_code ec;
+  std::filesystem::remove(path1, ec);
+  std::filesystem::remove(path2, ec);
+}
+
 int main() {
   RUN(deny_user_builds_valid_acl_and_restores);
+  RUN(deny_user_move_assignment_restores_previous_node);
 
   std::printf("\nAll ACL tests passed.\n");
   return 0;

@@ -34,78 +34,65 @@ pkg_check_modules(LIBUDEV REQUIRED libudev)
 pkg_check_modules(LIBACL libacl)
 
 # --------------------------------------------------------------------------- #
-# Main executable
+# Shared core library (used by the daemon and every test executable)
 # --------------------------------------------------------------------------- #
-file(GLOB_RECURSE MAIN_SOURCES CONFIGURE_DEPENDS
+file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS
     src/app/*.cpp
     src/linux/*.cpp
     src/gadget/*.cpp
     src/ds4/*.cpp
     src/bridge/*.cpp
-    src/main.cpp
 )
 
-add_executable(ds4bt2usbds4 ${MAIN_SOURCES})
+add_library(ds4bt2usb_core STATIC ${CORE_SOURCES})
 
-target_include_directories(ds4bt2usbds4 PRIVATE
+target_include_directories(ds4bt2usb_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${LIBUDEV_INCLUDE_DIRS}
 )
 
-target_link_libraries(ds4bt2usbds4 PRIVATE
+target_link_libraries(ds4bt2usb_core PUBLIC
     ${LIBUDEV_LIBRARIES}
 )
 
-target_compile_definitions(ds4bt2usbds4 PRIVATE
+target_compile_definitions(ds4bt2usb_core PUBLIC
     DS4BT2USB_VERSION="${PROJECT_VERSION}"
 )
 
 if(LIBACL_FOUND)
-    target_include_directories(ds4bt2usbds4 PRIVATE ${LIBACL_INCLUDE_DIRS})
-    target_link_libraries(ds4bt2usbds4 PRIVATE ${LIBACL_LIBRARIES})
-    target_compile_definitions(ds4bt2usbds4 PRIVATE DS4BT2USB_HAVE_ACL=1)
+    target_include_directories(ds4bt2usb_core PUBLIC ${LIBACL_INCLUDE_DIRS})
+    target_link_libraries(ds4bt2usb_core PUBLIC ${LIBACL_LIBRARIES})
+    target_compile_definitions(ds4bt2usb_core PUBLIC DS4BT2USB_HAVE_ACL=1)
 endif()
+
+# --------------------------------------------------------------------------- #
+# Main executable
+# --------------------------------------------------------------------------- #
+add_executable(ds4bt2usbds4 src/main.cpp)
+target_link_libraries(ds4bt2usbds4 PRIVATE ds4bt2usb_core)
 
 # --------------------------------------------------------------------------- #
 # Tests
 # --------------------------------------------------------------------------- #
 enable_testing()
 
-# Collect all non-main source files for linking into tests.
-file(GLOB_RECURSE LIB_SOURCES CONFIGURE_DEPENDS
-    src/app/*.cpp
-    src/linux/*.cpp
-    src/gadget/*.cpp
-    src/ds4/*.cpp
-    src/bridge/*.cpp
-)
-
 # Build each test file as a separate executable.
 file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
 
 foreach(TEST_SRC ${TEST_SOURCES})
     get_filename_component(TEST_NAME ${TEST_SRC} NAME_WE)
-    add_executable(${TEST_NAME} ${TEST_SRC} ${LIB_SOURCES})
+    add_executable(${TEST_NAME} ${TEST_SRC})
+    target_link_libraries(${TEST_NAME} PRIVATE ds4bt2usb_core)
 
-    # Test files intentionally use assert()-only variables and helpers.
-    # Suppress the false-positives that fire when NDEBUG would make asserts vanish.
-    set_source_files_properties(${TEST_SRC} PROPERTIES
-        COMPILE_OPTIONS "-Wno-unused-but-set-variable;-Wno-unused-variable;-Wno-unused-function"
+    # Tests are assert()-based; keep assertions enabled even in Release builds.
+    # The warning suppressions cover helpers/variables that are only referenced
+    # by assert() when NDEBUG would otherwise be defined.
+    target_compile_options(${TEST_NAME} PRIVATE
+        -UNDEBUG
+        -Wno-unused-but-set-variable
+        -Wno-unused-variable
+        -Wno-unused-function
     )
-
-    target_include_directories(${TEST_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${LIBUDEV_INCLUDE_DIRS}
-    )
-    target_link_libraries(${TEST_NAME} PRIVATE ${LIBUDEV_LIBRARIES})
-    target_compile_definitions(${TEST_NAME} PRIVATE
-        DS4BT2USB_VERSION="${PROJECT_VERSION}"
-    )
-    if(LIBACL_FOUND)
-        target_include_directories(${TEST_NAME} PRIVATE ${LIBACL_INCLUDE_DIRS})
-        target_link_libraries(${TEST_NAME} PRIVATE ${LIBACL_LIBRARIES})
-        target_compile_definitions(${TEST_NAME} PRIVATE DS4BT2USB_HAVE_ACL=1)
-    endif()
 
     add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
 endforeach()

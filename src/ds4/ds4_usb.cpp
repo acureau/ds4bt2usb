@@ -3,7 +3,9 @@
 // with real BT data or synthetic fallbacks, and services GET_REPORT requests.
 #include "ds4/ds4_usb.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -12,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include "app/logging.hpp"
@@ -98,7 +101,7 @@ std::array<std::byte, 16> ds4_pairing_report(std::string_view real_physical,
                          std::byte{0xd5},
                          std::byte{0x02},
                      });
-  ds4_mac[0] ^= std::byte{0x02};
+  ds4_mac[0] |= std::byte{0x02};
   std::copy(ds4_mac.rbegin(), ds4_mac.rend(), report.begin() + 1);
 
   // Byte 7: connection type. 0x08 = USB.
@@ -202,28 +205,59 @@ std::vector<std::byte> make_usb_calibration_report(
   };
 }
 
-void prime_ds4_feature_reports(gadget::UsbHidGadget& gadget,
-                               std::string_view profile,
-                               std::string_view real_physical,
-                               std::string_view real_unique,
-                               std::span<const std::byte> bt_firmware,
-                               std::span<const std::byte> bt_calibration) {
-  if (profile != kDs4ProfileV1 && profile != kDs4ProfileV2) return;
+struct Ds4FeatureReports {
+  std::array<std::byte, 16> pairing{};
+  std::vector<std::byte> firmware;
+  std::vector<std::byte> calibration;
+  std::array<std::byte, 7> bt_addr{};
+};
 
-  const auto pairing = ds4_pairing_report(real_physical, real_unique);
-  const auto firmware = make_usb_firmware_report(bt_firmware);
-  const auto calibration = make_usb_calibration_report(bt_calibration);
-  const auto bt_addr = ds4_bt_addr_report(real_unique);
+Ds4FeatureReports make_feature_reports(
+    std::string_view real_physical, std::string_view real_unique,
+    std::span<const std::byte> bt_firmware,
+    std::span<const std::byte> bt_calibration) {
+  Ds4FeatureReports reports;
+  reports.pairing = ds4_pairing_report(real_physical, real_unique);
+  reports.firmware = make_usb_firmware_report(bt_firmware);
+  reports.calibration = make_usb_calibration_report(bt_calibration);
+  reports.bt_addr = ds4_bt_addr_report(real_unique);
+  return reports;
+}
 
-  gadget.write_get_report_response(pairing, false);
-  gadget.write_get_report_response(firmware, false);
-  gadget.write_get_report_response(calibration, false);
-  gadget.write_get_report_response(bt_addr, false);
+bool is_unsupported_get_report_error(int err) noexcept {
+  return err == ENOTTY || err == EINVAL || err == ENOSYS || err == EOPNOTSUPP;
+}
+
+// Best-effort priming for kernels with the f_hid GET_REPORT userspace ioctls.
+bool prime_ds4_feature_reports(gadget::UsbHidGadget& gadget,
+                               const Ds4FeatureReports& reports) {
+  try {
+    gadget.write_get_report_response(reports.pairing, false);
+    gadget.write_get_report_response(reports.firmware, false);
+    gadget.write_get_report_response(reports.calibration, false);
+    gadget.write_get_report_response(reports.bt_addr, false);
+  } catch (const std::system_error& e) {
+    if (is_unsupported_get_report_error(e.code().value())) {
+      LOG_WARN(
+          "Kernel HID gadget GET_REPORT ioctls are unavailable; "
+          "continuing without userspace feature-report responses");
+    } else {
+      LOG_WARN(std::format(
+          "Failed to prime DS4 feature reports (continuing): {}", e.what()));
+    }
+    return false;
+  } catch (const std::exception& e) {
+    LOG_WARN(std::format("Failed to prime DS4 feature reports (continuing): {}",
+                         e.what()));
+    return false;
+  }
 
   LOG_INFO(std::format(
       "Primed DS4 feature reports for hid-playstation: "
       "pairing=0x12/{} firmware=0xa3/{} calibration=0x02/{} bt_addr=0x81/{}",
-      pairing.size(), firmware.size(), calibration.size(), bt_addr.size()));
+      reports.pairing.size(), reports.firmware.size(),
+      reports.calibration.size(), reports.bt_addr.size()));
+  return true;
 }
 
 }  // namespace
@@ -298,17 +332,14 @@ VirtualDs4Usb VirtualDs4Usb::create(
 
   VirtualDs4Usb v;
   v.gadget_ = gadget::UsbHidGadget::create(cfg);
-  prime_ds4_feature_reports(v.gadget_, profile, real_physical, real_unique,
-                            bt_firmware, bt_calibration);
   if (profile == kDs4ProfileV1 || profile == kDs4ProfileV2) {
-    const auto pairing = ds4_pairing_report(real_physical, real_unique);
-    const auto firmware = make_usb_firmware_report(bt_firmware);
-    const auto calibration = make_usb_calibration_report(bt_calibration);
-    const auto bt_addr = ds4_bt_addr_report(real_unique);
-    v.feature_report_12_.assign(pairing.begin(), pairing.end());
-    v.feature_report_a3_.assign(firmware.begin(), firmware.end());
-    v.feature_report_02_.assign(calibration.begin(), calibration.end());
-    v.feature_report_81_.assign(bt_addr.begin(), bt_addr.end());
+    auto reports = make_feature_reports(real_physical, real_unique, bt_firmware,
+                                        bt_calibration);
+    v.get_report_supported_ = prime_ds4_feature_reports(v.gadget_, reports);
+    v.feature_report_12_.assign(reports.pairing.begin(), reports.pairing.end());
+    v.feature_report_a3_ = std::move(reports.firmware);
+    v.feature_report_02_ = std::move(reports.calibration);
+    v.feature_report_81_.assign(reports.bt_addr.begin(), reports.bt_addr.end());
   }
   v.dump_reports_ = dump_reports;
   LOG_INFO("Virtual DS4 USB gadget " + std::to_string(instance_index) +
@@ -346,6 +377,8 @@ std::optional<Ds4Output> VirtualDs4Usb::read_output() {
 }
 
 void VirtualDs4Usb::service_pending_get_report() {
+  if (!get_report_supported_) return;
+
   const auto report_id = gadget_.pending_get_report_id();
   if (!report_id) return;
 

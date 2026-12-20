@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstring>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -30,7 +31,16 @@ namespace gadget {
 
 namespace {
 
+// Serializes gadget creation and /dev/hidg* discovery. Without this, two
+// BridgeThreads creating gadgets concurrently can both pick the same new
+// /dev/hidgX node.
+std::mutex g_gadget_lifecycle_mutex;
+
 std::string bool_text(bool value) noexcept { return value ? "yes" : "no"; }
+
+bool gadget_is_bound(const std::filesystem::path& root) noexcept {
+  return !linux::sysfs_read(root / "UDC").value_or("").empty();
+}
 
 std::string path_set_text(const std::set<std::filesystem::path>& paths) {
   if (paths.empty()) return "(none)";
@@ -108,6 +118,8 @@ std::set<std::filesystem::path> UsbHidGadget::enumerate_hidg() {
 }
 
 UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
+  std::lock_guard lifecycle_lock{g_gadget_lifecycle_mutex};
+
   LOG_DEBUG(std::format(
       "Creating HID gadget instance={} vid={:04x} pid={:04x} "
       "bcdDevice={:04x} manufacturer='{}' product='{}' serial={} "
@@ -126,9 +138,8 @@ UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
   const std::filesystem::path gadget_dir =
       std::filesystem::path(linux::configfs::kConfigfsMount) / "usb_gadget";
   if (!linux::path_exists(gadget_dir)) {
-    throw std::runtime_error(
-        "USB gadget configfs path missing: " + gadget_dir.string() +
-        " - load libcomposite or run with --auto");
+    throw std::runtime_error("USB gadget configfs path missing: " +
+                             gadget_dir.string() + " - load libcomposite");
   }
 
   const std::filesystem::path root =
@@ -142,8 +153,7 @@ UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
                          root.string(), bool_text(!stale_udc.empty())));
     UsbHidGadget stale;
     stale.gadget_root_ = root;
-    auto udc_path = root / "UDC";
-    if (linux::path_exists(udc_path)) stale.bound_ = true;
+    stale.bound_ = !stale_udc.empty();
     stale.destroy();
   }
 
@@ -315,6 +325,7 @@ UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
       throw std::system_error(errno, std::generic_category(),
                               "open(" + hidg_path + ")");
     }
+    linux::UniqueFd opened_fd{fd};
     struct stat st{};
     if (::fstat(fd, &st) == 0) {
       LOG_DEBUG(std::format("Opened {} fd={} rdev={}:{}", hidg_path, fd,
@@ -329,7 +340,7 @@ UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
     g.udc_name_ = udc_name;
     g.hidg_path_ = hidg_path;
     g.bound_ = true;
-    g.hidg_fd_.reset(fd);
+    g.hidg_fd_ = std::move(opened_fd);
 
     LOG_INFO("HID gadget ready at " + hidg_path);
     return g;
@@ -339,8 +350,7 @@ UsbHidGadget UsbHidGadget::create(const GadgetConfig& cfg) {
     LOG_WARN("Gadget creation failed; cleaning partial tree: " + root.string());
     UsbHidGadget tmp;
     tmp.gadget_root_ = root;
-    auto udc_path = root / "UDC";
-    if (linux::path_exists(udc_path)) tmp.bound_ = true;
+    tmp.bound_ = gadget_is_bound(root);
     tmp.destroy();
     throw;
   }
@@ -361,33 +371,13 @@ void UsbHidGadget::destroy() noexcept {
   // Close hidg fd first so the kernel can cleanly remove the device.
   hidg_fd_.reset();
 
-  // Remove any leftover `uac*` functions before the main tree cleanup.
-  {
-    const auto funcs_dir = root / "functions";
-    const auto config_c1 = root / "configs" / "c.1";
-    std::error_code ec;
-    if (std::filesystem::exists(funcs_dir, ec) && !ec) {
-      for (auto& entry : std::filesystem::directory_iterator(funcs_dir, ec)) {
-        const auto name = entry.path().filename().string();
-        if (name.starts_with("uac")) {
-          try {
-            linux::unlink_if_exists(config_c1 / name);
-          } catch (...) {
-          }
-          try {
-            linux::rmdir_if_exists(entry.path());
-          } catch (...) {
-          }
-        }
-      }
-    }
-  }
-
   destroy_configfs_gadget_tree(root, bound_);
   bound_ = false;
 
   LOG_DEBUG("Gadget destroyed: " + gadget_root_.filename().string());
   gadget_root_.clear();
+  udc_name_.clear();
+  hidg_path_.clear();
 }
 
 UsbHidGadget::~UsbHidGadget() { destroy(); }
@@ -497,7 +487,9 @@ void UsbHidGadget::write_get_report_response(std::span<const std::byte> report,
 std::optional<uint8_t> UsbHidGadget::pending_get_report_id() const {
   __u8 report_id = 0;
   if (::ioctl(hidg_fd_.get(), GADGET_HID_READ_GET_REPORT_ID, &report_id) < 0) {
-    if (errno == ENOTTY || errno == EINVAL) return std::nullopt;
+    if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS ||
+        errno == EOPNOTSUPP)
+      return std::nullopt;
     throw std::system_error(errno, std::generic_category(),
                             "GADGET_HID_READ_GET_REPORT_ID " + hidg_path_);
   }
@@ -505,6 +497,8 @@ std::optional<uint8_t> UsbHidGadget::pending_get_report_id() const {
 }
 
 void UsbHidGadget::cleanup_owned() {
+  std::lock_guard lifecycle_lock{g_gadget_lifecycle_mutex};
+
   const std::filesystem::path gadget_dir =
       std::filesystem::path(linux::configfs::kConfigfsMount) / "usb_gadget";
 
@@ -518,7 +512,7 @@ void UsbHidGadget::cleanup_owned() {
                            entry.path().string(), bool_text(!udc.empty())));
       UsbHidGadget tmp;
       tmp.gadget_root_ = entry.path();
-      if (linux::path_exists(entry.path() / "UDC")) tmp.bound_ = true;
+      tmp.bound_ = !udc.empty();
       tmp.destroy();
     }
   }
